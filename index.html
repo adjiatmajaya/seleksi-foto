@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Client Proofing — Galeri Seleksi Foto | Muhamad Adji Atmajaya</title>
+
+  <!-- Google Fonts: Plus Jakarta Sans & IBM Plex Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Stylesheet Utama -->
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest" defer></script>
+
+  <!-- JSZip CDN untuk fitur Download ZIP Client-Side -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+
+  <!-- Google Identity Services (GIS) untuk OAuth 2.0 Client-Side -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- =========================================================
+       1. HEADER 3 BAGIAN SEJAJAR
+       ========================================================= -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a
+        href="https://adjiatmajaya.github.io"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="brand-name"
+        title="Kembali ke Portofolio"
+      >
+        Muhamad Adji Atmajaya
+      </a>
+
+      <a href="#" class="brand-logo" aria-label="Logo Muhamad Adji Atmajaya">
+        <img
+          src="https://adjiatmajaya.github.io/assets/logo-jaya-icon.png"
+          alt="Logo Jaya"
+          width="36"
+          height="36"
+        />
+      </a>
+
+      <nav class="header-nav">
+        <button type="button" id="btnOpenGuide" class="btn-ghost btn-sm">
+          <i data-lucide="book-open"></i>
+          <span>Panduan</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- =========================================================
+       2. KONTEN UTAMA
+       ========================================================= -->
+  <main class="container main-content">
+    <!-- Hero / Judul Halaman Rata Tengah + Badge -->
+    <section class="hero-section">
+      <div class="hero-badge">100% Client-Side • Aman &amp; Privat</div>
+      <h1>Client Proofing — Galeri Seleksi Foto</h1>
+      <p class="hero-subtitle">
+        Seleksi foto lokal dengan cepat, unduh sebagai ZIP, atau simpan langsung ke Google Drive pribadi Anda.
+      </p>
+    </section>
+
+    <!-- Panel Kontrol -->
+    <section class="control-panel" aria-label="Kontrol Galeri">
+      <div class="control-top">
+        <div class="file-picker-group">
+          <input
+            type="file"
+            id="photoInput"
+            multiple
+            accept="image/*"
+            hidden
+          />
+          <label for="photoInput" class="btn-primary">
+            <i data-lucide="image-plus"></i>
+            <span>Pilih Foto dari Galeri / Folder</span>
+          </label>
+
+          <div class="stats-summary" id="statsSummary">
+            Total dimuat: <strong id="totalCount">0</strong> foto
+            <span class="dot-sep">•</span>
+            Dipilih: <strong id="selectedCount" class="text-accent">0</strong> foto
+          </div>
+        </div>
+
+        <!-- Input Nama Folder Google Drive (kosong di awal) -->
+        <div class="folder-input-group">
+          <label for="driveFolderName" class="input-label">Nama Folder Drive:</label>
+          <input
+            type="text"
+            id="driveFolderName"
+            class="text-input"
+            placeholder="Contoh: Foto Pilihan - Acara"
+            autocomplete="off"
+          />
+        </div>
+      </div>
+
+      <div class="control-bottom">
+        <!-- Tab Filter -->
+        <div class="filter-tabs" role="tablist" aria-label="Filter foto">
+          <button type="button" class="filter-tab active" data-filter="all" role="tab" aria-selected="true">
+            Semua (<span id="countAll">0</span>)
+          </button>
+          <button type="button" class="filter-tab" data-filter="selected" role="tab" aria-selected="false">
+            Dipilih (<span id="countSelected">0</span>)
+          </button>
+          <button type="button" class="filter-tab" data-filter="unselected" role="tab" aria-selected="false">
+            Belum (<span id="countUnselected">0</span>)
+          </button>
+        </div>
+
+        <!-- Tombol Aksi: Sekunder ringkas + Simpan Drive menonjol -->
+        <div class="action-buttons">
+          <div class="action-secondary-row">
+            <button type="button" id="btnCopyNames" class="btn-secondary btn-sm" disabled>
+              <i data-lucide="copy"></i>
+              <span>Salin Nama</span>
+            </button>
+            <button type="button" id="btnDownloadZip" class="btn-secondary btn-sm" disabled>
+              <i data-lucide="archive"></i>
+              <span>Download ZIP</span>
+            </button>
+            <button type="button" id="btnResetSelection" class="btn-danger btn-sm" disabled>
+              <i data-lucide="rotate-ccw"></i>
+              <span>Reset</span>
+            </button>
+          </div>
+          <button type="button" id="btnUploadDrive" class="btn-primary btn-drive-cta" disabled>
+            <i data-lucide="cloud-upload"></i>
+            <span>Simpan ke Google Drive Saya</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         3. KARTU PROGRES UPLOAD GOOGLE DRIVE
+         ========================================================= -->
+    <section id="uploadProgressCard" class="progress-card hidden" aria-live="polite">
+      <div class="progress-header">
+        <div class="progress-title-group">
+          <span class="progress-badge" id="uploadStatusBadge">PROGRES UPLOAD GOOGLE DRIVE</span>
+          <span class="progress-counter" id="uploadOverallText">Menyiapkan...</span>
+        </div>
+        <div class="progress-controls">
+          <button type="button" id="btnResumeUpload" class="btn-primary btn-sm hidden">
+            <i data-lucide="play"></i>
+            <span>Lanjutkan Upload</span>
+          </button>
+          <button type="button" id="btnCancelUpload" class="btn-danger btn-sm">
+            <i data-lucide="square"></i>
+            <span>Batalkan</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="progress-file-info">
+        <span id="uploadFileName" class="mono-text">-</span>
+        <span id="uploadByteInfo" class="mono-text">0% (0 / 0 MB)</span>
+      </div>
+
+      <div class="progress-bar-track">
+        <div id="uploadProgressBar" class="progress-bar-fill" style="width: 0%"></div>
+      </div>
+
+      <div class="progress-footer">
+        <span id="uploadFolderInfo" class="folder-status">Folder: -</span>
+        <a
+          id="driveFolderLink"
+          href="#"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="drive-link hidden"
+        >
+          <span>Buka Drive</span>
+          <i data-lucide="external-link"></i>
+        </a>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         4. GALERI FOTO & PAGINATION
+         ========================================================= -->
+    <section class="gallery-section" aria-label="Galeri Foto">
+      <div id="emptyState" class="empty-state">
+        <i data-lucide="images" class="empty-icon"></i>
+        <h2>Belum ada foto yang dimuat</h2>
+        <p>
+          Klik tombol <strong>Pilih Foto dari Galeri / Folder</strong> di atas untuk mulai menyeleksi.
+          Foto asli Anda tetap aman di perangkat dan tidak akan diubah.
+        </p>
+      </div>
+
+      <div id="photoGrid" class="photo-grid hidden"></div>
+
+      <nav id="paginationBar" class="pagination-bar hidden" aria-label="Navigasi halaman galeri">
+        <button type="button" id="btnPrevPage" class="btn-secondary btn-sm">
+          <i data-lucide="arrow-left"></i>
+          <span>Prev</span>
+        </button>
+        <span id="pageInfo" class="page-info">Halaman 1 dari 1</span>
+        <button type="button" id="btnNextPage" class="btn-secondary btn-sm">
+          <span>Next</span>
+          <i data-lucide="arrow-right"></i>
+        </button>
+      </nav>
+    </section>
+  </main>
+
+  <!-- =========================================================
+       5. LIGHTBOX / PREVIEW BESAR MODAL
+       ========================================================= -->
+  <div id="lightboxModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Preview Foto">
+    <div class="lightbox-container">
+      <button type="button" id="btnCloseLightbox" class="lightbox-close" aria-label="Tutup preview">
+        <i data-lucide="x"></i>
+      </button>
+
+      <button type="button" id="btnLightboxPrev" class="lightbox-nav lightbox-prev" aria-label="Foto sebelumnya">
+        <i data-lucide="chevron-left"></i>
+      </button>
+
+      <div class="lightbox-media">
+        <img id="lightboxImg" src="" alt="Preview foto" />
+      </div>
+
+      <button type="button" id="btnLightboxNext" class="lightbox-nav lightbox-next" aria-label="Foto berikutnya">
+        <i data-lucide="chevron-right"></i>
+      </button>
+
+      <div class="lightbox-footer">
+        <div class="lightbox-meta">
+          <span id="lightboxFileName" class="mono-text">nama_file.jpg</span>
+          <span id="lightboxIndex" class="lightbox-index">1 / 1</span>
+        </div>
+        <button type="button" id="btnLightboxToggle" class="btn-primary">
+          <i data-lucide="check"></i>
+          <span>Pilih Foto</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       6. MODAL PANDUAN PENGGUNAAN
+       ========================================================= -->
+  <div id="guideModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="modal-card modal-guide">
+      <div class="modal-header">
+        <h2 id="guideTitle" class="guide-header-title">
+          <i data-lucide="book-open"></i>
+          <span>Buku Panduan Penggunaan</span>
+        </h2>
+        <button type="button" id="btnCloseGuide" class="btn-close-box" aria-label="Tutup panduan">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="modal-body guide-scroll-body">
+        <div class="guide-section">
+          <h3>1. Langkah Cepat</h3>
+          <ol>
+            <li>Klik <strong>Pilih Foto dari Galeri / Folder</strong> untuk memuat foto lokal Anda (foto asli tetap aman dan tidak diubah).</li>
+            <li>Isi <strong>Nama Folder Drive</strong> terlebih dahulu sebelum mengunduh ZIP atau menyimpan ke Google Drive.</li>
+            <li>Klik kartu foto untuk menandai pilihan, atau klik ikon zoom untuk membuka <strong>Preview Besar</strong>.</li>
+            <li>Setelah selesai memilih, Anda bisa <strong>Salin Nama</strong>, <strong>Download ZIP</strong>, atau <strong>Simpan ke Google Drive Saya</strong>.</li>
+          </ol>
+        </div>
+
+        <div class="guide-section">
+          <h3>2. Seleksi &amp; Preview Foto (Lightbox)</h3>
+          <ul>
+            <li><strong>Navigasi Keyboard:</strong> Saat preview besar terbuka, gunakan tombol <code>←</code> / <code>→</code> untuk berpindah foto, <code>Space</code> untuk pilih/batal pilih, dan <code>Esc</code> untuk menutup.</li>
+            <li><strong>Pagination:</strong> Galeri menampilkan 24 foto per halaman agar tetap ringan meskipun memuat ratusan foto.</li>
+          </ul>
+        </div>
+
+        <div class="guide-section">
+          <h3>3. Download ZIP &amp; Salin Nama</h3>
+          <ul>
+            <li><strong>Salin Nama:</strong> Menyalin daftar nama file terpilih ke clipboard agar mudah dikirim lewat WhatsApp.</li>
+            <li><strong>Download ZIP:</strong> Mengemas seluruh foto terpilih menjadi satu file <code>.zip</code> langsung di browser tanpa perlu upload ke server.</li>
+          </ul>
+        </div>
+
+        <div class="guide-section">
+          <h3>4. Simpan ke Google Drive &amp; Keamanan</h3>
+          <ul>
+            <li><strong>Sisa Penyimpanan:</strong> Pastikan akun Google tujuan memiliki sisa ruang minimal <strong>2 GB</strong> agar proses upload berjalan lancar.</li>
+            <li><strong>Progres Nyata &amp; Lanjutkan:</strong> Jika token login habis (1 jam) atau proses dijeda, foto yang sudah tersimpan tidak akan diunggah ulang—cukup klik <strong>Lanjutkan Upload</strong>.</li>
+            <li><strong>Privasi (<code>drive.file</code>):</strong> Aplikasi hanya bisa membuat folder baru dan mengunggah foto pilihan Anda, tanpa bisa melihat atau menghapus file lain di Drive Anda.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="modal-footer-guide">
+        <button type="button" id="btnGuideUnderstand" class="btn-primary">
+          Mengerti, Tutup
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       7. MODAL PERINGATAN PENYIMPANAN GOOGLE DRIVE (MIN 2 GB)
+       ========================================================= -->
+  <div id="storageWarningModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="warningTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="warningTitle" class="warning-title">
+          <i data-lucide="alert-triangle"></i>
+          <span>Perhatian Penyimpanan Google Drive</span>
+        </h2>
+        <button type="button" id="btnCloseWarning" class="btn-icon" aria-label="Tutup peringatan">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="warning-text">
+          Pastikan akun Google yang akan Anda gunakan memiliki sisa ruang penyimpanan
+          <strong>minimal 2 GB</strong> agar proses upload berjalan maksimal dan tidak gagal di tengah jalan.
+        </p>
+        <div class="modal-actions">
+          <button type="button" id="btnCancelWarning" class="btn-ghost">Batal</button>
+          <button type="button" id="btnConfirmUpload" class="btn-primary">
+            <i data-lucide="log-in"></i>
+            <span>Lanjutkan &amp; Login Google</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       8. MODAL UPLOAD SELESAI
+       ========================================================= -->
+  <div id="uploadSuccessModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="successTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="successTitle" class="success-title">
+          <i data-lucide="check-circle-2"></i>
+          <span>Upload Selesai!</span>
+        </h2>
+        <button type="button" id="btnCloseSuccess" class="btn-icon" aria-label="Tutup">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="uploadSuccessText" class="warning-text">
+          Semua foto pilihan Anda telah berhasil disimpan ke Google Drive.
+        </p>
+        <div class="modal-actions">
+          <button type="button" id="btnDoneSuccess" class="btn-ghost">Tutup</button>
+          <a
+            id="modalDriveLink"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn-primary"
+          >
+            <i data-lucide="external-link"></i>
+            <span>Buka Google Drive</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       9. MODAL RESET (HOLD 300ms)
+       ========================================================= -->
+  <div id="resetModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="resetTitle" class="danger-title">
+          <i data-lucide="alert-octagon"></i>
+          <span>Konfirmasi Reset</span>
+        </h2>
+        <button type="button" id="btnCloseReset" class="btn-icon" aria-label="Tutup">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="warning-text">
+          Pilih jenis reset di bawah ini. Untuk keamanan, <strong>tekan dan tahan tombol selama 0.3 detik</strong> agar tidak terhapus secara tidak sengaja.
+        </p>
+        <div class="reset-options">
+          <button type="button" id="btnHoldResetSelection" class="btn-secondary btn-hold">
+            <span class="hold-fill"></span>
+            <span class="hold-label">Tahan: Reset Semua Pilihan</span>
+          </button>
+          <button type="button" id="btnHoldResetAllPhotos" class="btn-danger btn-hold">
+            <span class="hold-fill"></span>
+            <span class="hold-label">Tahan: Reset Semua Foto</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       10. TOAST NOTIFICATION CONTAINER
+       ========================================================= -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- =========================================================
+       11. FOOTER & BACK TO TOP
+       ========================================================= -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>&copy; 2026 Muhamad Adji Atmajaya | Graphic Design &amp; Tech Enthusiast</p>
+    </div>
+  </footer>
+
+  <button type="button" id="btnBackToTop" class="back-to-top hidden" aria-label="Kembali ke atas">
+    <i data-lucide="arrow-up"></i>
+  </button>
+
+  <!-- Script Utama -->
+  <script src="script.js" defer></script>
+</body>
+</html>
