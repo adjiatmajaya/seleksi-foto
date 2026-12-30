@@ -9,7 +9,7 @@ const ITEMS_PER_PAGE = 24;
 // Optimasi Thumbnail HP
 const THUMB_MAX_DIM = 480;    // Tajam di grid 2–4 kolom, hemat RAM
 const THUMB_QUALITY = 0.72;   // Kompresi thumbnail JPEG ringan
-const THUMB_CONCURRENCY = 2;  // Maks 2 foto diproses bersamaan
+const THUMB_CONCURRENCY = 1;  // Maks 1 foto diproses bersamaan
 const THUMB_CACHE_LIMIT = 96; // Simpan maks ~4 halaman thumbnail aktif
 
 /* =========================================================
@@ -392,10 +392,20 @@ function processThumbQueue() {
         }
       })
       .catch(() => {
+        // Fallback: langsung pakai ObjectURL dari file asli jika canvas/createImageBitmap gagal
         if (!photos.includes(photo)) return;
-        photo.thumbStatus = 'error';
-        if (currentVisibleIds.has(photo.id)) {
-          applyThumbToCard(photo);
+        try {
+          photo.thumbUrl = URL.createObjectURL(photo.file);
+          photo.thumbStatus = 'ready';
+          touchThumbCache(photo.id);
+          if (currentVisibleIds.has(photo.id)) {
+            applyThumbToCard(photo);
+          }
+        } catch {
+          photo.thumbStatus = 'error';
+          if (currentVisibleIds.has(photo.id)) {
+            applyThumbToCard(photo);
+          }
         }
       })
       .finally(() => {
