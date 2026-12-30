@@ -6,13 +6,27 @@ const GOOGLE_CLIENT_ID =
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const ITEMS_PER_PAGE = 24;
 
+// Optimasi Thumbnail HP
+const THUMB_MAX_DIM = 480;    // Tajam di grid 2–4 kolom, hemat RAM
+const THUMB_QUALITY = 0.72;   // Kompresi thumbnail JPEG ringan
+const THUMB_CONCURRENCY = 2;  // Maks 2 foto diproses bersamaan
+const THUMB_CACHE_LIMIT = 96; // Simpan maks ~4 halaman thumbnail aktif
+
 /* =========================================================
    STATE APLIKASI
    ========================================================= */
-let photos = []; // { id, file, name, size, url, selected, uploaded }
+let photos = []; // { id, file, name, size, thumbUrl, thumbStatus, selected, uploaded }
 let currentFilter = 'all';
 let currentPage = 1;
 let lightboxIndex = -1;
+
+// State Antrean Thumbnail & Cache Memori
+let activeThumbWorkers = 0;
+let thumbQueue = [];
+let thumbCacheOrder = [];
+const inFlightPhotoIds = new Set();
+let currentVisibleIds = new Set();
+let lightboxObjectUrl = null;
 
 // State OAuth & Upload
 let tokenClient = null;
@@ -96,13 +110,22 @@ const toastContainer = document.getElementById('toastContainer');
 const btnBackToTop = document.getElementById('btnBackToTop');
 
 /* =========================================================
-   INISIALISASI AWAL & COOLDOWN TOMBOL (3 DETIK)
+   UTILITAS UMUM & COOLDOWN TOMBOL (3 DETIK)
    ========================================================= */
 document.addEventListener('DOMContentLoaded', () => {
-  // Nama folder sengaja dikosongkan di awal
   driveFolderInput.value = '';
   if (window.lucide) lucide.createIcons();
 });
+
+function escapeHTML(str) {
+  return String(str).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
 
 function applyCooldown(btn, ms = 3000) {
   btn.dataset.cooldown = 'true';
@@ -126,23 +149,35 @@ function validateFolderName() {
   return name;
 }
 
+function findCardById(id) {
+  const cards = photoGrid.querySelectorAll('.photo-card');
+  for (let i = 0; i < cards.length; i++) {
+    if (cards[i].dataset.id === id) return cards[i];
+  }
+  return null;
+}
+
 /* =========================================================
-   1. MEMUAT FOTO LOKAL & MANAJEMEN MEMORI
+   1. MEMUAT FOTO LOKAL, THUMBNAIL CANVAS & MANAJEMEN MEMORI
    ========================================================= */
 photoInput.addEventListener('change', (e) => {
-  const files = Array.from(e.target.files).filter((f) =>
-    f.type.startsWith('image/')
+  const files = Array.from(e.target.files).filter(
+    (f) =>
+      f.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name)
   );
   if (files.length === 0) return;
 
   revokeAllObjectUrls();
 
+  // Simpan objek File saja; thumbnail kecil dibuat bertahap khusus halaman aktif
   photos = files.map((file, idx) => ({
-    id: `${idx}-${file.name}-${file.size}`,
+    id: `p-${idx}-${file.size}-${file.lastModified}`,
     file,
     name: file.name,
     size: file.size,
-    url: URL.createObjectURL(file),
+    thumbUrl: null,
+    thumbStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
     selected: false,
     uploaded: false,
   }));
@@ -156,10 +191,219 @@ photoInput.addEventListener('change', (e) => {
   photoInput.value = '';
 });
 
+function revokeLightboxUrl() {
+  if (lightboxObjectUrl) {
+    URL.revokeObjectURL(lightboxObjectUrl);
+    lightboxObjectUrl = null;
+  }
+}
+
 function revokeAllObjectUrls() {
+  thumbQueue = [];
+  currentVisibleIds = new Set();
+  thumbCacheOrder = [];
+  inFlightPhotoIds.clear();
+  revokeLightboxUrl();
+
   photos.forEach((p) => {
-    if (p.url) URL.revokeObjectURL(p.url);
+    if (p.thumbUrl) {
+      URL.revokeObjectURL(p.thumbUrl);
+      p.thumbUrl = null;
+    }
+    p.thumbStatus = 'idle';
   });
+}
+
+function touchThumbCache(photoId) {
+  const existingIdx = thumbCacheOrder.indexOf(photoId);
+  if (existingIdx !== -1) thumbCacheOrder.splice(existingIdx, 1);
+  thumbCacheOrder.push(photoId);
+
+  while (thumbCacheOrder.length > THUMB_CACHE_LIMIT) {
+    const evictIdx = thumbCacheOrder.findIndex((id) => !currentVisibleIds.has(id));
+    if (evictIdx === -1) break;
+    const [evictedId] = thumbCacheOrder.splice(evictIdx, 1);
+    const target = photos.find((p) => p.id === evictedId);
+    if (target && target.thumbUrl) {
+      URL.revokeObjectURL(target.thumbUrl);
+      target.thumbUrl = null;
+      if (target.thumbStatus === 'ready') target.thumbStatus = 'idle';
+    }
+  }
+}
+
+async function generateThumbnailBlob(file) {
+  let bitmap = null;
+
+  // Jalur cepat & hemat RAM di Chrome / Android modern
+  if (typeof createImageBitmap === 'function') {
+    try {
+      bitmap = await createImageBitmap(file, {
+        resizeWidth: THUMB_MAX_DIM,
+        resizeQuality: 'medium',
+        imageOrientation: 'from-image',
+      });
+    } catch {
+      try {
+        bitmap = await createImageBitmap(file);
+      } catch {
+        bitmap = null;
+      }
+    }
+  }
+
+  let source = bitmap;
+  let tempUrl = null;
+  let srcWidth = 0;
+  let srcHeight = 0;
+
+  try {
+    if (bitmap) {
+      srcWidth = bitmap.width;
+      srcHeight = bitmap.height;
+    } else {
+      // Fallback untuk browser lama
+      tempUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.decoding = 'async';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Gagal membaca gambar'));
+        el.src = tempUrl;
+      });
+      source = img;
+      srcWidth = img.naturalWidth || img.width;
+      srcHeight = img.naturalHeight || img.height;
+    }
+
+    if (!srcWidth || !srcHeight) {
+      throw new Error('Dimensi gambar tidak valid');
+    }
+
+    const scale = Math.min(1, THUMB_MAX_DIM / Math.max(srcWidth, srcHeight));
+    const targetW = Math.max(1, Math.round(srcWidth * scale));
+    const targetH = Math.max(1, Math.round(srcHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas tidak tersedia');
+
+    // Latar gelap agar PNG transparan tetap menyatu dengan tema
+    ctx.fillStyle = '#0e1822';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Gagal membuat thumbnail'))),
+        'image/jpeg',
+        THUMB_QUALITY
+      );
+    });
+
+    // Lepas memori kanvas segera
+    canvas.width = 0;
+    canvas.height = 0;
+    return blob;
+  } finally {
+    if (bitmap && typeof bitmap.close === 'function') {
+      bitmap.close();
+    }
+    if (tempUrl) {
+      URL.revokeObjectURL(tempUrl);
+    }
+  }
+}
+
+function createThumbElement(photo) {
+  if (photo.thumbUrl) {
+    const img = document.createElement('img');
+    const srcUrl = photo.thumbUrl;
+    img.className = 'photo-thumb-img';
+    img.src = srcUrl;
+    img.alt = photo.name;
+    img.decoding = 'async';
+    img.addEventListener('error', () => {
+      if (photo.thumbUrl === srcUrl) {
+        URL.revokeObjectURL(srcUrl);
+        photo.thumbUrl = null;
+      }
+      photo.thumbStatus = 'error';
+      applyThumbToCard(photo);
+    });
+    return img;
+  }
+
+  const placeholder = document.createElement('div');
+  if (photo.thumbStatus === 'error') {
+    placeholder.className = 'photo-thumb-placeholder is-error';
+    placeholder.innerHTML = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+        <line x1="3" y1="3" x2="21" y2="21"></line>
+      </svg>
+      <span>Preview gagal</span>
+    `;
+  } else {
+    placeholder.className = 'photo-thumb-placeholder';
+    placeholder.setAttribute('aria-label', 'Memuat preview...');
+  }
+  return placeholder;
+}
+
+function applyThumbToCard(photo) {
+  const card = findCardById(photo.id);
+  if (!card) return;
+  const wrap = card.querySelector('.photo-thumb-wrap');
+  if (!wrap) return;
+  const currentSlot = wrap.querySelector('.photo-thumb-img, .photo-thumb-placeholder');
+  const nextEl = createThumbElement(photo);
+  if (currentSlot) {
+    currentSlot.replaceWith(nextEl);
+  } else {
+    wrap.prepend(nextEl);
+  }
+}
+
+function processThumbQueue() {
+  while (activeThumbWorkers < THUMB_CONCURRENCY && thumbQueue.length > 0) {
+    const photo = thumbQueue.shift();
+    if (!photos.includes(photo)) continue;
+    if (photo.thumbUrl || photo.thumbStatus === 'error' || inFlightPhotoIds.has(photo.id)) {
+      continue;
+    }
+    if (!currentVisibleIds.has(photo.id)) continue;
+
+    inFlightPhotoIds.add(photo.id);
+    photo.thumbStatus = 'loading';
+    activeThumbWorkers++;
+
+    generateThumbnailBlob(photo.file)
+      .then((blob) => {
+        if (!photos.includes(photo)) return;
+        photo.thumbUrl = URL.createObjectURL(blob);
+        photo.thumbStatus = 'ready';
+        touchThumbCache(photo.id);
+        if (currentVisibleIds.has(photo.id)) {
+          applyThumbToCard(photo);
+        }
+      })
+      .catch(() => {
+        if (!photos.includes(photo)) return;
+        photo.thumbStatus = 'error';
+        if (currentVisibleIds.has(photo.id)) {
+          applyThumbToCard(photo);
+        }
+      })
+      .finally(() => {
+        inFlightPhotoIds.delete(photo.id);
+        activeThumbWorkers--;
+        processThumbQueue();
+      });
+  }
 }
 
 /* =========================================================
@@ -202,6 +446,8 @@ function renderGallery() {
   updateStatsAndButtons();
 
   if (photos.length === 0) {
+    currentVisibleIds = new Set();
+    thumbQueue = [];
     emptyState.classList.remove('hidden');
     photoGrid.classList.add('hidden');
     paginationBar.classList.add('hidden');
@@ -221,32 +467,47 @@ function renderGallery() {
   photoGrid.innerHTML = '';
 
   if (pageItems.length === 0) {
+    currentVisibleIds = new Set();
+    thumbQueue = [];
     photoGrid.innerHTML =
       '<p style="grid-column:1/-1;text-align:center;color:var(--text-secondary);padding:32px;">Tidak ada foto di kategori ini.</p>';
     paginationBar.classList.add('hidden');
     return;
   }
 
+  currentVisibleIds = new Set(pageItems.map((p) => p.id));
+  thumbQueue = [];
+
   const fragment = document.createDocumentFragment();
 
   pageItems.forEach((photo, idxInPage) => {
+    const safeName = escapeHTML(photo.name);
     const card = document.createElement('div');
     card.className = `photo-card ${photo.selected ? 'selected' : ''}`;
     card.dataset.id = photo.id;
 
     card.innerHTML = `
       <div class="photo-thumb-wrap">
-        <img src="${photo.url}" alt="${photo.name}" loading="lazy" />
         <div class="photo-check-badge" aria-hidden="true">
           <i data-lucide="check"></i>
         </div>
-        <button type="button" class="photo-preview-btn" aria-label="Preview ${photo.name}">
+        <button type="button" class="photo-preview-btn" aria-label="Preview ${safeName}">
           <i data-lucide="maximize-2"></i>
         </button>
         ${photo.uploaded ? '<span class="photo-uploaded-badge">Tersimpan</span>' : ''}
       </div>
-      <div class="photo-name" title="${photo.name}">${photo.name}</div>
+      <div class="photo-name" title="${safeName}">${safeName}</div>
     `;
+
+    // Pasang thumbnail (jika sudah siap) atau placeholder shimmer
+    const wrap = card.querySelector('.photo-thumb-wrap');
+    wrap.prepend(createThumbElement(photo));
+
+    if (photo.thumbUrl) {
+      touchThumbCache(photo.id);
+    } else if (photo.thumbStatus !== 'error' && !inFlightPhotoIds.has(photo.id)) {
+      thumbQueue.push(photo);
+    }
 
     card.addEventListener('click', (e) => {
       if (e.target.closest('.photo-preview-btn')) {
@@ -267,13 +528,41 @@ function renderGallery() {
   btnNextPage.disabled = currentPage >= totalPages;
 
   if (window.lucide) lucide.createIcons();
+
+  // Mulai pembuatan thumbnail untuk halaman aktif
+  processThumbQueue();
+}
+
+function syncCardAfterSelectionChange(photo) {
+  updateStatsAndButtons();
+
+  // Jika sedang di tab filter Dipilih / Belum, perbarui daftar agar sesuai filter
+  if (currentFilter !== 'all') {
+    renderGallery();
+    return;
+  }
+
+  // Di tab "Semua", cukup ubah class kartu tanpa membongkar ulang gambar
+  const card = findCardById(photo.id);
+  if (card) card.classList.toggle('selected', photo.selected);
+}
+
+function markPhotoUploadedUI(id) {
+  const card = findCardById(id);
+  if (!card) return;
+  const wrap = card.querySelector('.photo-thumb-wrap');
+  if (!wrap || wrap.querySelector('.photo-uploaded-badge')) return;
+  const badge = document.createElement('span');
+  badge.className = 'photo-uploaded-badge';
+  badge.textContent = 'Tersimpan';
+  wrap.appendChild(badge);
 }
 
 function toggleSelectPhoto(id) {
   const photo = photos.find((p) => p.id === id);
   if (!photo) return;
   photo.selected = !photo.selected;
-  renderGallery();
+  syncCardAfterSelectionChange(photo);
 }
 
 filterTabs.forEach((tab) => {
@@ -422,6 +711,17 @@ setupHoldButton(btnHoldResetAllPhotos, 300, () => {
 /* =========================================================
    4. LIGHTBOX / PREVIEW BESAR & KEYBOARD SHORTCUTS
    ========================================================= */
+lightboxImg.addEventListener('error', () => {
+  if (lightboxIndex === -1) return;
+  const filtered = getFilteredPhotos();
+  const photo = filtered[lightboxIndex];
+  if (photo && photo.thumbUrl && lightboxImg.src !== photo.thumbUrl) {
+    lightboxImg.src = photo.thumbUrl;
+    return;
+  }
+  showToast('Preview foto ini gagal dibuka di browser.', 'error');
+});
+
 function openLightbox(filteredIdx) {
   const filtered = getFilteredPhotos();
   if (filteredIdx < 0 || filteredIdx >= filtered.length) return;
@@ -435,15 +735,28 @@ function openLightbox(filteredIdx) {
 function closeLightbox() {
   lightboxModal.classList.add('hidden');
   document.body.style.overflow = '';
+  lightboxImg.removeAttribute('src');
+  revokeLightboxUrl();
   lightboxIndex = -1;
 }
 
 function updateLightboxContent() {
   const filtered = getFilteredPhotos();
+  if (filtered.length === 0) {
+    closeLightbox();
+    return;
+  }
+  if (lightboxIndex >= filtered.length) {
+    lightboxIndex = filtered.length - 1;
+  }
+
   const photo = filtered[lightboxIndex];
   if (!photo) return;
 
-  lightboxImg.src = photo.url;
+  // Buat 1 ObjectURL resolusi penuh hanya untuk foto yang sedang dilihat
+  revokeLightboxUrl();
+  lightboxObjectUrl = URL.createObjectURL(photo.file);
+  lightboxImg.src = lightboxObjectUrl;
   lightboxImg.alt = photo.name;
   lightboxFileName.textContent = photo.name;
   lightboxIndexEl.textContent = `${lightboxIndex + 1} / ${filtered.length}`;
@@ -459,12 +772,14 @@ btnCloseLightbox.addEventListener('click', closeLightbox);
 
 btnLightboxPrev.addEventListener('click', () => {
   const filtered = getFilteredPhotos();
+  if (filtered.length === 0) return;
   lightboxIndex = (lightboxIndex - 1 + filtered.length) % filtered.length;
   updateLightboxContent();
 });
 
 btnLightboxNext.addEventListener('click', () => {
   const filtered = getFilteredPhotos();
+  if (filtered.length === 0) return;
   lightboxIndex = (lightboxIndex + 1) % filtered.length;
   updateLightboxContent();
 });
@@ -474,8 +789,8 @@ btnLightboxToggle.addEventListener('click', () => {
   const photo = filtered[lightboxIndex];
   if (!photo) return;
   photo.selected = !photo.selected;
+  syncCardAfterSelectionChange(photo);
   updateLightboxContent();
-  renderGallery();
 });
 
 document.addEventListener('keydown', (e) => {
@@ -592,7 +907,6 @@ function uploadSingleFileXHR(photo, folderId, token) {
 
     xhr.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
-      // Tahan di maks 95% selama transfer; 100% hanya saat server Drive mengonfirmasi sukses
       const rawPercent = Math.round((e.loaded / e.total) * 100);
       const displayPercent = Math.min(95, rawPercent);
       const loadedMB = (e.loaded / (1024 * 1024)).toFixed(2);
@@ -647,7 +961,6 @@ async function startDriveUpload(isResume = false) {
   try {
     const token = await ensureValidToken(false);
 
-    // Cek folder duplikat sebelum membuat folder baru
     if (!driveFolderId) {
       const exists = await checkFolderExists(folderName, token);
       if (exists) {
@@ -683,7 +996,6 @@ async function startDriveUpload(isResume = false) {
 
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
-      // Lewati foto yang tidak dipilih atau sudah tersimpan
       if (!photo.selected || photo.uploaded) continue;
       if (isUploadPaused) break;
 
@@ -698,7 +1010,7 @@ async function startDriveUpload(isResume = false) {
       const activeToken = await ensureValidToken(true);
       await uploadSingleFileXHR(photo, driveFolderId, activeToken);
       photo.uploaded = true;
-      renderGallery();
+      markPhotoUploadedUI(photo.id);
     }
 
     if (!isUploadPaused) {
