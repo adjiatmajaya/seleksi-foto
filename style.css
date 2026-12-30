@@ -1208,16 +1208,18 @@ button:disabled {
   }
 
   .action-secondary-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr auto;
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
   }
 
   .action-secondary-row button {
-    width: 100%;
+    flex: 1 1 auto;
     min-width: 0;
-    padding: 8px 8px;
+    padding: 8px 10px;
     font-size: 0.78rem;
+    white-space: normal;
+    text-align: center;
   }
 
   .btn-drive-cta {
